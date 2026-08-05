@@ -1,0 +1,27 @@
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Virtual environments
+.venv/
+venv/
+env/
+
+# Checkpoints: keep the directory (via .gitkeep) but not large trained weight payloads
+checkpoints/*.pt
+checkpoints/*.pth
+checkpoints/*.ckpt
+
+# Real captured session data (potentially large, and may contain identifiable info --
+# never committed by default; see README "Real data capture")
+data/recordings/
+
+# OS cruft
+.DS_Store
+
+# Editors
+.vscode/
+.idea/

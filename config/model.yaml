@@ -1,0 +1,69 @@
+# Architecture and training configuration for pytorch_advanced_mode.
+# Mirrors SPECIFICATIONS.md §17.1 (tensor contract) and §17.2 (training order).
+
+data:
+  num_nodes: 4
+  num_subcarriers: 56          # ESP32-S3 HT20 CSI subcarriers (post edge/null pruning upstream)
+  iq_channels: 2               # I and Q
+  window_size: 128             # timesteps per window at ~20 Hz (~6.4 s)
+  window_stride: 32
+  sample_rate_hz: 20.0
+  num_keypoints: 17            # COCO-style keypoint set, 3D (x, y, z)
+  asymmetry_feature_dim: 8
+
+model:
+  embedding_dim: 128
+  encoder:
+    conv_channels: [32, 64, 128]
+    kernel_size: 5
+    dropout: 0.1
+  cross_node_attention:
+    num_heads: 4
+    dropout: 0.1
+  temporal_backbone:
+    type: transformer            # transformer | state_space (future)
+    num_layers: 4
+    num_heads: 8
+    ff_dim: 512
+    dropout: 0.1
+    max_len: 512
+  heads:
+    hidden_dim: 128
+
+injury_risk:
+  input_window_weeks: 8         # 4-12 weeks per §21.3, default mid-range
+  horizons_days: [7, 14, 28]
+  targets:
+    - achilles_calf_overload
+    - patellofemoral_knee_overload
+    - hip_pelvic_stability_overload
+    - hamstring_posterior_chain_overload
+  hidden_dim: 64
+  num_layers: 2
+
+baseline:
+  min_sessions: 3               # §20.1: multiple pain-free, non-fatigued sessions
+  min_days_span: 3
+  deviation_windows_days: [7, 28]
+
+training:
+  batch_size: 16
+  learning_rate: 3.0e-4
+  weight_decay: 1.0e-4
+  epochs: 20
+  stages:
+    - transfer_pretrain
+    - packet_quality
+    - presence
+    - activity
+    - cadence
+    - gait_phase
+    - lr_phase
+    - stance_flight
+    - pelvis_trajectory
+    - keypoints
+    - joint_angles
+    - biomechanics
+    - baseline_deviation
+    - injury_risk
+    - full
