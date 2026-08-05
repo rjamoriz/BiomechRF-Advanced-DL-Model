@@ -10,32 +10,29 @@
      it as the starting point for the supervised stages (cadence -> ... -> injury_risk),
      which typically have far less labeled data (paired keypoints, confirmed injuries).
 
-Examples:
+Examples (after `pip install -e .` from the repo root):
     # 1) Self-supervised pretrain on unlabeled real CSI (no keypoints/labels needed)
-    python training/train.py --stage transfer_pretrain --data-source real \\
+    python -m pytorch_advanced_mode.training.train --stage transfer_pretrain --data-source real \\
         --sessions-dir data/recordings/2026-08-01_RUN_001 data/recordings/2026-08-02_RUN_002 \\
         --epochs 10 --save-checkpoint checkpoints/pretrained_encoder.pt
 
     # 2) Fine-tune supervised stages on top of the pretrained encoder
-    python training/train.py --stage cadence --data-source real \\
+    python -m pytorch_advanced_mode.training.train --stage cadence --data-source real \\
         --sessions-dir data/recordings/2026-08-03_RUN_003 \\
         --load-checkpoint checkpoints/pretrained_encoder.pt \\
         --epochs 5 --save-checkpoint checkpoints/stage_cadence.pt
 
     # 3) Still works with zero hardware, for architecture iteration:
-    python training/train.py --stage cadence --epochs 5
+    python -m pytorch_advanced_mode.training.train --stage cadence --epochs 5
 """
 from __future__ import annotations
 
 import argparse
-import sys
 from pathlib import Path
 
 import torch
 import yaml
 from torch.utils.data import DataLoader
-
-sys.path.insert(0, str(Path(__file__).resolve().parents[2]))  # allow `python training/train.py`
 
 from pytorch_advanced_mode.models.biomech_rf_net import BiomechRfNet
 from pytorch_advanced_mode.training.contrastive import augment_csi_batch, masked_mean_pool, nt_xent_loss

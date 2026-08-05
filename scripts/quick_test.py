@@ -2,18 +2,14 @@
 """End-to-end smoke test: synthetic 4-node CSI -> BiomechRfNet -> biomechanical outputs
 -> athlete baseline -> injury-risk hazard model.
 
-No hardware, no real CSI recordings, and no pretrained weights required. Run with:
+No hardware, no real CSI recordings, and no pretrained weights required. Requires the
+package to be installed first (`pip install -e .` from the repo root), then run with:
 
     python scripts/quick_test.py
 """
 from __future__ import annotations
 
-import sys
-from pathlib import Path
-
 import torch
-
-sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from pytorch_advanced_mode.data.synthetic import generate_synthetic_batch
 from pytorch_advanced_mode.models.baseline import AthleteBaselineTracker, BaselineSample

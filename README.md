@@ -1,10 +1,11 @@
-# pytorch_advanced_mode
+# pytorch_advanced_mode — Biomechanic RF Advanced PyTorch DL Model
 
-Advanced PyTorch modeling workspace for the **Biomechanic RF** product line described in
-[`SPECIFICATIONS.md`](../SPECIFICATIONS.md) (§17–§22). This directory implements the
-**product-specific ML architecture** — not the two upstream research demos
-(`references/wifi_densepose_pytorch.py`, `biomech_rf/test_mmfi_pose.py`) — as a real,
-runnable, multi-task PyTorch model that:
+Advanced PyTorch modeling workspace for the **Biomechanic RF** product concept: four
+ESP32-S3 WiFi CSI nodes around a runner, turned into RF-estimated biomechanics and
+injury-risk trends. Originally developed inside the
+[`ruvnet/RuView`](https://github.com/ruvnet/RuView) monorepo (see its
+`SPECIFICATIONS.md`, §17–§22, "Biomechanic RF" product spec) and extracted here as a
+standalone, focused repo. This is a real, runnable, multi-task PyTorch model that:
 
 1. ingests raw CSI (I/Q) from **four ESP32-S3 nodes**;
 2. estimates gait phase, cadence, stance/flight probability, and a probabilistic
@@ -14,60 +15,99 @@ runnable, multi-task PyTorch model that:
 5. predicts joint/tissue-specific **injury-risk trends** over 7/14/28-day horizons
    using a discrete-time hazard model — not a single undefined "injury probability".
 
-> Naming note: the folder is `pytorch_advanced_mode` (underscored) rather than
-> `pytorch advanced mode` so it stays importable as a Python package
-> (`import pytorch_advanced_mode...`); a directory name with spaces cannot be
-> imported without hacks. Say the word if you actually want the literal
-> space-containing name for non-code purposes and I'll rename/duplicate it.
+> **Naming note**: the package is `pytorch_advanced_mode` (underscored) so it stays
+> importable as a Python package; see "Why a `src/` layout?" below for why the exact
+> directory name no longer matters at all now (a real bug we hit and fixed).
 
-Per §2.1 of the spec, this code and its docstrings use **required terminology**
+Per SPECIFICATIONS.md §2.1, this code and its docstrings use **required terminology**
 (`RF-estimated skeleton`, `biomechanical proxy`, `joint-motion estimate`,
 `loading proxy`, `injury-risk trend`, `deviation from personal baseline`,
 `model confidence`, `signal confidence`) and avoids prohibited claims
-(no "diagnosis", no "guaranteed prevention", no "exact injury prediction").
+(no "diagnosis", no "guaranteed prevention", no "exact injury prediction"). This is
+**not a medical device**.
+
+See [`CONTEXT.md`](CONTEXT.md) for full engineering context: architecture rationale,
+verified wire formats, bug history, decisions log, and prioritized open items.
 
 ## Layout
 
 ```text
-pytorch_advanced_mode/
-├── config/
-│   └── model.yaml            # architecture + training hyperparameters
-├── acquisition/
-│   ├── udp_capture.py          # REAL capture: raw ADR-018 UDP -> per-node .csi.jsonl
-│   └── session_loader.py       # loads a captured session dir into aligned dense arrays
-├── data/
-│   ├── schema.py              # dataclasses: CsiFrame, NodeGeometry, SessionMetadata
-│   └── synthetic.py           # synthetic 4-node CSI generator (no hardware needed)
-├── preprocessing/
-│   └── csi_preprocessing.py   # §18: amplitude/phase, unwrap, Hampel filter, windows
-├── models/
-│   ├── csi_encoder.py          # per-node shared CSI encoder
-│   ├── cross_node_attention.py # cross-node attention with node geometry bias
-│   ├── temporal_backbone.py    # temporal gait Transformer
-│   ├── heads.py                # activity/cadence/gait-phase/pose/asymmetry/... heads
-│   ├── biomech_rf_net.py       # full model per §17.1 tensor contract
-│   ├── kinematics.py            # 3D body (pelvis) coordinate frame + joint angles/velocity
-│   ├── baseline.py             # §20: Welford-based athlete digital baseline tracker
-│   └── injury_risk.py          # §21: discrete-time hazard model for injury-risk trends
-├── training/
-│   ├── dataset.py              # SyntheticCsiWindowDataset + RealCsiSessionDataset
-│   ├── contrastive.py           # self-supervised pretraining (augmentations + NT-Xent)
-│   ├── losses.py                # multi-task loss (per §17.2 progression)
-│   └── train.py                 # training loop: synthetic/real data, checkpoints, stages
-├── evaluation/
-│   └── metrics.py               # signal/gait/pose/risk metrics
+pytorch_advanced_mode/            # repo root
+├── pyproject.toml                # package metadata; `pip install -e .` makes the
+│                                 # `pytorch_advanced_mode` package importable from
+│                                 # anywhere, regardless of what this repo/clone folder
+│                                 # is named (see "Setup" below for why this matters)
+├── requirements.txt              # pinned deps, for non-editable / CI installs
+│                                 # (pytest config lives in pyproject.toml's
+│                                 #  [tool.pytest.ini_options] -- no separate pytest.ini)
+├── checkpoints/                  # saved model weights land here (git-ignored payloads)
 ├── scripts/
-│   └── quick_test.py            # end-to-end smoke test: synthetic data -> model -> outputs
-├── checkpoints/                 # saved model weights land here (git-ignored payloads)
-└── tests/                       # 34 tests, see "Quick start" below
+│   └── quick_test.py             # end-to-end smoke test: synthetic data -> model -> outputs
+├── tests/                        # 34 tests, see "Quick start" below
+└── src/
+    └── pytorch_advanced_mode/    # the actual installable package
+        ├── config/
+        │   └── model.yaml            # architecture + training hyperparameters
+        ├── acquisition/
+        │   ├── udp_capture.py          # REAL capture: raw ADR-018 UDP -> per-node .csi.jsonl
+        │   └── session_loader.py       # loads a captured session dir into aligned dense arrays
+        ├── data/
+        │   ├── schema.py              # dataclasses: CsiFrame, NodeGeometry, SessionMetadata
+        │   └── synthetic.py           # synthetic 4-node CSI generator (no hardware needed)
+        ├── preprocessing/
+        │   └── csi_preprocessing.py   # §18: amplitude/phase, unwrap, Hampel filter, windows
+        ├── models/
+        │   ├── csi_encoder.py          # per-node shared CSI encoder
+        │   ├── cross_node_attention.py # cross-node attention with node geometry bias
+        │   ├── temporal_backbone.py    # temporal gait Transformer
+        │   ├── heads.py                # activity/cadence/gait-phase/pose/asymmetry/... heads
+        │   ├── biomech_rf_net.py       # full model per §17.1 tensor contract
+        │   ├── kinematics.py            # 3D body (pelvis) coordinate frame + joint angles/velocity
+        │   ├── baseline.py             # §20: Welford-based athlete digital baseline tracker
+        │   └── injury_risk.py          # §21: discrete-time hazard model for injury-risk trends
+        ├── training/
+        │   ├── dataset.py              # SyntheticCsiWindowDataset + RealCsiSessionDataset
+        │   ├── contrastive.py           # self-supervised pretraining (augmentations + NT-Xent)
+        │   ├── losses.py                # multi-task loss (per §17.2 progression)
+        │   └── train.py                 # training loop: synthetic/real data, checkpoints, stages
+        └── evaluation/
+            └── metrics.py               # signal/gait/pose/risk metrics
 ```
+
+### Why a `src/` layout?
+
+This started as a subdirectory of a much larger repo (`ruvnet/RuView`), where a
+`sys.path` hack made `import pytorch_advanced_mode` work only because the *enclosing*
+folder happened to contain a subfolder literally named `pytorch_advanced_mode`. Once this
+became its own standalone repo, that assumption broke: a fresh `git clone` lands in a
+folder named after the **repo** (e.g. `BiomechRF-Advanced-DL-Model`), not
+`pytorch_advanced_mode`, so the old hack silently failed on a clean clone. The fix is the
+standard one: declare the package name explicitly in `pyproject.toml` and install it
+(`pip install -e .`) rather than guessing sys.path from directory names. See
+`CONTEXT.md` §7 (bug history) for the full story.
+
+## Setup
+
+```bash
+git clone https://github.com/rjamoriz/BiomechRF-Advanced-DL-Model.git
+cd BiomechRF-Advanced-DL-Model
+python -m venv .venv && source .venv/bin/activate
+pip install -e .        # installs torch/numpy/pyyaml + makes the package importable
+pip install -e ".[dev]" # add pytest, if you don't already have it
+```
+
+> **NumPy version note**: `pyproject.toml` pins `numpy<2.0` deliberately. NumPy 2.x
+> changed its C ABI in a way that breaks `torch<2.1` ("Failed to initialize NumPy:
+> _ARRAY_API not found"). If you're using a newer torch (>=2.1) in your own environment
+> and want NumPy 2.x, that's fine — just be aware this is why the pin exists.
 
 ## Real data capture (no hardware simulation)
 
 1. **Capture** raw CSI directly off the wire, decoding the exact ADR-018 binary frame
    format the ESP32-S3 firmware emits (verified byte-for-byte against
    `firmware/esp32-csi-node/main/csi_collector.c` and the Rust reference decoder in
-   `v2/crates/wifi-densepose-hardware/src/esp32_parser.rs`):
+   `v2/crates/wifi-densepose-hardware/src/esp32_parser.rs` in the upstream
+   `ruvnet/RuView` repo — see `CONTEXT.md` §4 for the full byte layout copied here):
 
    ```bash
    python -m pytorch_advanced_mode.acquisition.udp_capture \
@@ -92,7 +132,7 @@ pytorch_advanced_mode/
 4. Train:
 
    ```bash
-   python training/train.py --stage keypoints --data-source real \
+   biomech-train --stage keypoints --data-source real \
        --sessions-dir data/recordings/2026-08-05_RUBEN_RUN_10KPH_001 \
        --epochs 10 --save-checkpoint checkpoints/keypoints_stage.pt
    ```
@@ -135,12 +175,12 @@ training only the shared encoder / cross-node-attention / temporal backbone
 
 ```bash
 # 1) Pretrain on all your unlabeled captured sessions
-python training/train.py --stage transfer_pretrain --data-source real \
+biomech-train --stage transfer_pretrain --data-source real \
     --sessions-dir data/recordings/session_a data/recordings/session_b \
     --epochs 10 --save-checkpoint checkpoints/pretrained_encoder.pt
 
 # 2) Fine-tune supervised stages starting from those weights
-python training/train.py --stage cadence --data-source real \
+biomech-train --stage cadence --data-source real \
     --sessions-dir data/recordings/session_c \
     --load-checkpoint checkpoints/pretrained_encoder.pt \
     --epochs 5 --save-checkpoint checkpoints/stage_cadence.pt
@@ -173,9 +213,7 @@ Outputs:
 ## Quick start
 
 ```bash
-cd pytorch_advanced_mode
-python -m venv .venv && source .venv/bin/activate
-pip install -r requirements.txt
+# See "Setup" above for the full pip install -e . flow; once installed:
 
 # End-to-end smoke test with synthetic 4-node CSI (no hardware required)
 python scripts/quick_test.py
@@ -203,9 +241,9 @@ stage before everything else (self-supervised, no labels required -- see above):
 ```
 
 ```bash
-python training/train.py --stage cadence --epochs 5
-python training/train.py --stage gait_phase --epochs 5
-python training/train.py --stage full --epochs 20
+biomech-train --stage cadence --epochs 5
+biomech-train --stage gait_phase --epochs 5
+biomech-train --stage full --epochs 20
 ```
 
 ## Performance note

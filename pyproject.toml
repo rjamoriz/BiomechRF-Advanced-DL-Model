@@ -1,0 +1,31 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "pytorch_advanced_mode"
+version = "0.1.0"
+description = "Biomechanic RF advanced PyTorch DL model: 4-node ESP32-S3 WiFi CSI -> RF-estimated biomechanics -> injury-risk trends"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+    "torch>=2.0,<3.0",
+    # NumPy 2.x breaks the C ABI that torch<2.1 was built against ("Failed to
+    # initialize NumPy: _ARRAY_API not found"). Pin <2.0 so an unconstrained
+    # `pip install -e .` can't silently upgrade numpy and break torch interop --
+    # discovered the hard way while verifying a fresh clone of this repo.
+    "numpy>=1.24,<2.0",
+    "pyyaml>=6.0",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=7.4"]
+
+[project.scripts]
+biomech-train = "pytorch_advanced_mode.training.train:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
