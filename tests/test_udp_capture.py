@@ -11,7 +11,9 @@ from pytorch_advanced_mode.acquisition.udp_capture import (
     HEADER_SIZE,
     KNOWN_SIBLING_MAGICS,
     MAGIC,
+    SYNC_MAGIC,
     decode_frame,
+    decode_sync_packet,
 )
 
 
@@ -93,3 +95,38 @@ def test_decode_frame_handles_multiple_antennas():
 def test_decode_frame_rejects_zero_antennas():
     header = struct.pack("<IBBHIIbbxx", MAGIC, 1, 0, 4, 2437, 1, -55, -92)
     assert decode_frame(header + b"\x00" * 8, host_received_ns=0) is None
+
+
+def test_decode_frame_reads_ppdu_type_and_sync_flag():
+    header = struct.pack("<IBBHIIbbBB", MAGIC, 3, 1, 2, 2462, 7, -60, -92, 0, 0x11)
+    decoded = decode_frame(header + struct.pack("<bbbb", 1, 2, 3, 4), host_received_ns=0)
+    assert decoded is not None
+    assert decoded.ppdu_type == 0
+    assert decoded.flags == 0x11
+    assert '"sync_valid": true' in decoded.to_json_line("s")
+
+
+def test_decode_frame_old_firmware_reserved_bytes_mean_no_sync():
+    iq = [(1, 2), (3, 4)]
+    decoded = decode_frame(_build_adr018_frame(1, 1, iq), host_received_ns=0)
+    assert decoded is not None
+    assert decoded.flags == 0
+    assert '"sync_valid": false' in decoded.to_json_line("s")
+
+
+def test_decode_sync_packet_matches_firmware_layout():
+    # Mirrors csi_collector.c: magic, node, version, flags, local_us, epoch_us, seq, reserved.
+    packet = struct.pack("<IBBBxQQII", SYNC_MAGIC, 2, 1, 0x03, 111, 222, 333, 0)
+    assert len(packet) == 32
+    sync = decode_sync_packet(packet, host_received_ns=5)
+    assert sync is not None
+    assert (sync.node_id, sync.version) == (2, 1)
+    assert sync.is_leader and sync.is_valid and not sync.has_offset
+    assert (sync.local_us, sync.epoch_us, sync.sequence) == (111, 222, 333)
+    # A sync packet is not a CSI frame, and a CSI frame is not a sync packet.
+    assert decode_frame(packet, host_received_ns=0) is None
+    assert decode_sync_packet(_build_adr018_frame(1, 1, [(1, 2)]) + b"\x00" * 32, 0) is None
+
+
+def test_decode_sync_packet_rejects_short_data():
+    assert decode_sync_packet(struct.pack("<I", SYNC_MAGIC), host_received_ns=0) is None

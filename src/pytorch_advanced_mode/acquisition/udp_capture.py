@@ -18,7 +18,8 @@ ADR-018 frame layout (20-byte header + N*2 raw I/Q bytes):
     12      4     Sequence number (LE u32)
     16      1     RSSI dBm (signed i8)
     17      1     Noise floor dBm (signed i8)
-    18      2     PPDU type + flags (ADR-110; ignored here, but not "reserved" on new fw)
+    18      1     PPDU type (ADR-110: 0 = HT/11n, 0xFF = other; 0 on older firmware)
+    19      1     Flags (ADR-110: bit0 = 40 MHz, bit2 = STBC, bit4 = cross-node sync valid)
     20      N*2   I/Q pairs: each pair is 2 signed bytes, I then Q, laid out
                   antenna-major: [ant0_sc0_I, ant0_sc0_Q, ant0_sc1_I, ant0_sc1_Q, ...]
 
@@ -54,6 +55,15 @@ from pathlib import Path
 
 MAGIC = 0xC5110001
 HEADER_SIZE = 20
+FLAG_SYNC_VALID = 1 << 4
+
+# ADR-110 cross-node sync packet (32 bytes, emitted every ~N CSI frames by firmware
+# built with ESP-NOW sync; see csi_collector.c). It pairs a node-local timer with the
+# mesh epoch, so it is the only cross-node time anchor besides host receive time.
+#   0 u32 magic | 4 u8 node_id | 5 u8 version | 6 u8 flags | 7 reserved
+#   8 u64 local_us | 16 u64 epoch_us | 24 u32 high-water CSI seq | 28 reserved
+SYNC_MAGIC = 0xC511A110
+SYNC_PACKET_SIZE = 32
 
 # Sibling RuView wire packets multiplexed onto the same UDP port (see
 # esp32_parser.rs::ruview_sibling_packet_name). Not corruption -- just a different
@@ -80,6 +90,8 @@ class DecodedCsiFrame:
     host_received_ns: int
     i: list[int]
     q: list[int]
+    ppdu_type: int = 0
+    flags: int = 0
 
     def to_json_line(self, session_id: str) -> str:
         return json.dumps(
@@ -93,10 +105,64 @@ class DecodedCsiFrame:
                 "noise_floor_dbm": self.noise_floor_dbm,
                 "antenna_count": self.n_antennas,
                 "subcarrier_count": self.n_subcarriers,
+                "ppdu_type": self.ppdu_type,
+                "flags": self.flags,
+                "sync_valid": bool(self.flags & FLAG_SYNC_VALID),
                 "i": self.i,
                 "q": self.q,
             }
         )
+
+
+@dataclass
+class DecodedSyncPacket:
+    node_id: int
+    version: int
+    is_leader: bool
+    is_valid: bool
+    has_offset: bool
+    local_us: int
+    epoch_us: int
+    sequence: int
+    host_received_ns: int
+
+    def to_json_line(self, session_id: str) -> str:
+        return json.dumps(
+            {
+                "session_id": session_id,
+                "host_received_ns": self.host_received_ns,
+                "node_id": self.node_id,
+                "version": self.version,
+                "is_leader": self.is_leader,
+                "is_valid": self.is_valid,
+                "has_offset": self.has_offset,
+                "local_us": self.local_us,
+                "epoch_us": self.epoch_us,
+                "sequence": self.sequence,
+            }
+        )
+
+
+def decode_sync_packet(data: bytes, host_received_ns: int) -> DecodedSyncPacket | None:
+    """Decode one ADR-110 sync packet. Returns None if `data` is not a well-formed one."""
+    if len(data) < SYNC_PACKET_SIZE:
+        return None
+    magic, node_id, version, flags, local_us, epoch_us, sequence = struct.unpack_from(
+        "<IBBBxQQI", data, 0
+    )
+    if magic != SYNC_MAGIC:
+        return None
+    return DecodedSyncPacket(
+        node_id=node_id,
+        version=version,
+        is_leader=bool(flags & 0x01),
+        is_valid=bool(flags & 0x02),
+        has_offset=bool(flags & 0x04),
+        local_us=local_us,
+        epoch_us=epoch_us,
+        sequence=sequence,
+        host_received_ns=host_received_ns,
+    )
 
 
 def decode_frame(data: bytes, host_received_ns: int) -> DecodedCsiFrame | None:
@@ -111,8 +177,8 @@ def decode_frame(data: bytes, host_received_ns: int) -> DecodedCsiFrame | None:
     if magic != MAGIC or len(data) < HEADER_SIZE:
         return None
 
-    node_id, n_antennas, n_subcarriers, freq_mhz, seq, rssi, noise = struct.unpack_from(
-        "<BBHIIbb", data, 4
+    node_id, n_antennas, n_subcarriers, freq_mhz, seq, rssi, noise, ppdu_type, flags = (
+        struct.unpack_from("<BBHIIbbBB", data, 4)
     )
     if n_antennas == 0 or n_antennas > 4:
         return None
@@ -139,6 +205,8 @@ def decode_frame(data: bytes, host_received_ns: int) -> DecodedCsiFrame | None:
         host_received_ns=host_received_ns,
         i=i_values,
         q=q_values,
+        ppdu_type=ppdu_type,
+        flags=flags,
     )
 
 
@@ -176,6 +244,14 @@ def capture_session(
             except socket.timeout:
                 continue
             host_received_ns = time.time_ns()
+            sync = decode_sync_packet(data, host_received_ns)
+            if sync is not None:
+                key = ("sync", sync.node_id)
+                if key not in file_handles:
+                    path = session_dir / f"node_{sync.node_id}.sync.jsonl"
+                    file_handles[key] = path.open("a", encoding="utf-8")
+                file_handles[key].write(sync.to_json_line(session_id) + "\n")
+                continue
             frame = decode_frame(data, host_received_ns)
             if frame is None:
                 continue
