@@ -371,7 +371,14 @@ deliberately does NOT inherit the repo root's unrelated 100%-coverage pytest-cov
    (`host_received_ns`), consistent with the spec's own `"device_time_ns": null`
    placeholder (§13.2) — fine for now, but revisit if the mesh timesync ADRs
    (`c6_timesync`/`c6_sync_espnow`) get validated for this specific 4-node deployment.
-6. **`joint_angles` loss weight (`0.01`) and contrastive-pretraining hyperparameters**
+6. **Upstream alignment (2026-10-19, see `CURRENT_STATE.md` §25 in the RuView workspace).**
+   `udp_capture.py` now records ADR-110 `ppdu_type`/`flags` (incl. `sync_valid`) and writes
+   sync packets (`0xC511A110`) to `node_<id>.sync.jsonl`. Still open: `model.yaml`
+   assumes 56 subcarriers but real S3 frames carry 192 (up to 306) and `session_loader`
+   truncates; the firmware does not use `tdm_slot`, so nodes are not slot-synchronized;
+   per-node CSI rate is 10-20 Hz, not a fixed 20 Hz; default capture port 5566 vs the
+   firmware's 5005 (only one process can bind 5005).
+7. **`joint_angles` loss weight (`0.01`) and contrastive-pretraining hyperparameters**
    (`noise_std=0.05`, `max_time_shift=4`, `subcarrier_dropout_p=0.1`, `temperature=0.1`
    in `training/contrastive.py`) are reasonable defaults, not tuned against real data.
 
@@ -430,3 +437,161 @@ Update this file (not just README.md) whenever you:
 
 Keep README.md focused on "how do I use this" for a newcomer; keep this file focused on
 "why is it built this way, what's already been tried/fixed, what's left" for continuity.
+
+## 12. P1 paired motion — synthetic research check only (2026-12-17)
+
+`pytorch_advanced_mode.models.paired_motion` is independent of the legacy I/Q model,
+its 56-carrier config and its trainer. From this nested root, with the existing project
+dependencies (tested with Python 3.11.7, PyTorch 2.0.1 and NumPy 1.26.4):
+
+```bash
+PYTHONPATH=src python3 -m pytorch_advanced_mode.models.paired_motion
+PYTHONPATH=src python3 -m pytest -q -p no:cacheprovider tests/test_paired_motion.py
+```
+
+The dashboard command takes no data and prints one JSON object: `status` (`PASS`),
+`parameters` (10612), `architecture`, `outputs` (names only) and `torch_version`.
+`synthetic_smoke()` returns the same dictionary. The check exercises finite outputs and
+finite, nonzero gradients per parameter tensor on synthetic data. Failure exits nonzero.
+No optimizer, checkpoints, recording access, predictions or deployment path. Run
+`make test-model` from the enclosing workspace for the full suite.
+
+**Input API.** `load_window(path, window_index=0)` selects `window_starts[window_index]`
+through the next 128 samples (8 s). The index is a zero-based window ordinal, not a
+sample offset. The derived NPZ holds one continuous series, not copies of overlapping
+windows: `amplitude` float32 `[T,4,192]`, `node_mask` bool `[T,4]`, `subcarrier_mask`
+bool `[4,192]`, `times_s` float64 `[T]` from zero at 16 Hz, `window_starts` int64 `[W]`.
+Columns are receivers 1–4; optional `node_ids` must confirm that order. NumPy decompresses
+whole requested members, but the result retains only one window. No files are written.
+The loader does not deserialize camera data, labels, target masks or activity.
+
+The result has only the three keyword arguments for
+`PairedMotionNet.forward(amplitude, node_mask, subcarrier_mask)`, respectively float32
+`[B,128,4,192]`, bool `[B,128,4]` and bool `[B,4,192]` with `B=1` from the loader.
+True means usable. Valid amplitudes must be finite and nonnegative; violations are errors.
+Inside `forward`, each subcarrier becomes log(1+a) minus its mean over this window's
+supported frames (frames inside at least one complete nine-frame span of valid input);
+missing, null and unsupported samples are 0. This removes any static per-receiver,
+per-carrier gain on 1+a, such as the room and link profile that dominated session 50
+(per-carrier time means 14–18 against temporal SD 1.6–6.5). It uses only the window
+itself, so no statistic crosses windows, sessions or splits, and it adds no parameters.
+The result feeds the shared 1×1 carrier projection. Two unpadded five-tap temporal
+convolutions contribute only where all nine input frames are valid. Per-receiver time
+means are scaled by learned receiver-specific feature gates and averaged over receivers
+with support. No usable span in any batch member raises `ValueError` rather than returning
+a bias-only result. This structural check does **not** establish recording eligibility.
+
+**Output API.** One untrained scalar per window (`[B]` per dictionary key):
+
+| Key | Intended meaning, not a validated estimate |
+|---|---|
+| `runner_logit` | Runner vs empty belt, positive toward runner; not a probability |
+| `step_hz` | Nonnegative step frequency, steps/s |
+| `vertical_excursion` | Nonnegative median stride range of vertical mid-hip position; use one target scale per experiment (leg lengths or calibrated metres), never pool the two |
+| `trunk_deg` | Median stride-mean trunk lean from the belt normal, degrees, positive forward |
+
+Uncertainty and accuracy are unknown. No real training or inference. Any future work
+needs §17 and Stage 1 gates, independent reference checks, explicit per-target validity
+and matched negatives (not zero-valued movement targets). Split by session/day before
+windowing to keep overlapping samples out of held-out data.
+
+**Network inspector trace (2026-12-18).** `pytorch_advanced_mode.models.paired_motion_trace`
+is the agent's check since agent 0.4.0. It runs `synthetic_smoke()`, then one traced
+forward/backward pass of the same seed-17 weights on two generated windows: (A) four
+receivers with a 1 s gap (frames 40–55) on receiver 2, (B) receiver 1 offline. Both use
+the 26 null subcarriers of the 192-carrier frame format; masked samples are NaN. The
+input is a 2.9 Hz generated modulation, not a recording. The CLI prints the smoke summary
+plus `trace`. The default `paired_motion` CLI output is unchanged.
+
+```bash
+PYTHONPATH=src python3 -m pytorch_advanced_mode.models.paired_motion_trace
+```
+
+Five checks raise `RuntimeError` if any fails: finite outputs; every parameter tensor has
+a finite, nonzero gradient; zero gradient on the zero-filled input inside the gap (with a
+nonzero gradient on valid frames); scenario B has a zero gradient on receiver 1 and its
+outputs are unchanged when that receiver's data is replaced; the recomputed gated mean
+equals the input of the linear heads. Gradients are taken on the zero-filled tensor that
+the convolutions see, so the gap checks exercise span masking, not `masked_fill`. A test
+forces leaky spans and expects these checks to fail.
+
+Maps are base64 uint8 (0–254 data, 255 excluded). Per receiver: input amplitude and
+|∂L/∂x| (√ scale) as 48 groups of 4 subcarriers × 128 frames; stem, conv2 and conv3 as
+24 channels × 128/124/120 positions. Excluded positions are those whose 1/5/9-frame
+window contains a missing frame. These maps carry per-row ranges (`row_min`, `row_max`)
+plus the layer range (`min`, `max`), so a viewer can show timing or magnitude. Also
+included: pooled `[4,24]`, gates `[4,24]`, fused `[1,24]`, per-receiver share, layer
+shapes and parameter counts (sum 10,612), gradient norms per tensor, and stem 1×1 weights
+`[24,192]`. About 270 kB. The images show computation and mask isolation for random
+weights. They are not learned features, accuracy or athlete information.
+
+**Training scaffold (2026-12-18).** `pytorch_advanced_mode.training.paired_motion_train`
+is a guarded leave-one-day-out trainer for P1 archives (`paired_motion.npz`). It shares
+nothing with the legacy `training/train.py`. No real training has been run. From the
+workspace root:
+
+```bash
+make train-check                                   # readiness of every P1 archive; exit 2 = not ready
+make train-dry-run                                 # the same code on generated archives
+make train-paired SESSIONS="<id> <id> ..." OUT=<new.pt>   # refused (exit 2) unless ready
+```
+
+The dashboard (agent 0.5.0) runs the same check with `--json` from Sessions → PyTorch
+research → Check training readiness (`review.train_readiness`, exit codes 0 and 2 both
+accepted). It is read-only. There is no training button.
+
+- **Reader.** It validates the CSI arrays as `load_window` does, plus the label contract:
+  - `derived`, `method_version` 1.0, target names and units, dtypes and shapes;
+  - finite labels, `step_hz` > 0 and `vertical_excursion` ≥ 0;
+  - `vertical_excursion` and `trunk_deg` labels only with a `step_hz` label;
+  - every labelled window passes `local_ok`;
+  - `runner_target` lies within `runner_mask`;
+  - negatives appear only in `empty_belt` archives, and those carry no movement labels;
+  - amplitude is nonnegative.
+
+  Labels come only through the harness's gated masks. Camera arrays are never read. A
+  session's day is the local date of `origin_s`. Its athlete is read from the sibling
+  `session_metadata.yaml`. A directory without an archive is reported, not skipped.
+- **Readiness.** All of these must hold:
+  - at least 3 days, each with ≥ 4 non-overlapping labelled movement windows and ≥ 4
+    non-overlapping empty-belt windows (8 s each);
+  - labelled sessions from one athlete (a missing id counts as another athlete);
+  - no missing or invalid archive;
+  - unique session ids.
+- **Split.** One eligible day is held out at a time. Sessions and their same-day controls
+  stay together. Training uses all overlapping windows of the training days. Evaluation
+  uses only non-overlapping held-out windows. Label scales, means and the cadence fit come
+  from the training fold only.
+- **Loss and fit.**
+  - Loss: BCE on `runner_logit` where `runner_mask`; Huber (δ = 1) on value/scale per
+    target where `target_mask`; the mean over the heads present.
+  - Scale = max(training SD, floor). The floors are 0.125 Hz (the P1 7.5 steps/min
+    tolerance), 0.01 LL and 1°; the last two are provisional.
+  - Head biases start at the training means.
+  - AdamW: lr 1e-3, weight decay 1e-2, 20 epochs, batch 16, seed 0.
+- **Report.** For each held-out day:
+  - MAE and bias in label units, beside a personal-mean baseline;
+  - for `vertical_excursion` and `trunk_deg`, a cadence-oracle baseline: a linear fit on
+    the camera `step_hz` label, which is stricter than any RF cadence;
+  - runner balanced accuracy, against chance 0.5.
+
+  The summary counts the folds that beat each baseline. With 3–5 days no pooled
+  confidence interval is claimed.
+- **Checkpoint.**
+  - The final fit uses all eligible days.
+  - `torch.save` writes `{format: biomechrf.paired_motion.checkpoint/1, state_dict, meta}`.
+    It writes atomically, never overwrites, and refuses paths inside a recording folder.
+  - `load_checkpoint` uses `weights_only=True` and `strict=True`.
+  - `meta` is plain JSON:
+    - sessions with archive SHA-256, days and athlete;
+    - label statistics and the CV summary;
+    - hyperparameters and torch/numpy versions;
+    - SHA-256 of `paired_motion.py` and the trainer;
+    - `validation_status` "Not validated…".
+- **Synthetic dry run.** Three generated days, each with two runs and one empty belt
+  (40 s each), about 70 s on this Mac. The signal–label relation is invented, so this
+  tests plumbing, not learnability.
+- **Current state.** Session 50 is NOT READY: 1 day, 0 labelled and 0 empty-belt windows.
+- **Tests.** `tests/test_paired_motion_train.py`: invariance to a static gain, reader
+  rejections, readiness refusal, held-out-day isolation, loss reduction, and an exact
+  checkpoint round trip.
