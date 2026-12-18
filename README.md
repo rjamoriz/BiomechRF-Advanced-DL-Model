@@ -96,6 +96,11 @@ pip install -e .        # installs torch/numpy/pyyaml + makes the package import
 pip install -e ".[dev]" # add pytest, if you don't already have it
 ```
 
+In VS Code, use **Python: Select Interpreter** to select the environment with
+PyTorch installed. If you also work on the BiomechRF capture harness, open
+this model folder in a separate window to keep its interpreter independent of
+the camera-only `.venv-capture` environment.
+
 > **NumPy version note**: `pyproject.toml` pins `numpy<2.0` deliberately. NumPy 2.x
 > changed its C ABI in a way that breaks `torch<2.1` ("Failed to initialize NumPy:
 > _ARRAY_API not found"). If you're using a newer torch (>=2.1) in your own environment

@@ -6,6 +6,7 @@ from pathlib import Path
 
 import numpy as np
 import torch
+from numpy.lib.npyio import NpzFile
 from torch import Tensor, nn
 from torch.nn import functional as F
 
@@ -60,7 +61,7 @@ def _log_ratio(clean: Tensor, node_mask: Tensor, subcarrier_mask: Tensor, spans:
     return (logs - mean).masked_fill(~used, 0.0)
 
 
-def _csi_arrays(data: np.lib.npyio.NpzFile) -> tuple[np.ndarray, ...]:
+def _csi_arrays(data: NpzFile) -> tuple[np.ndarray, ...]:
     """Validate the CSI part of a P1 archive; return times, starts, amplitude, node and carrier masks."""
     required = {"amplitude", "node_mask", "subcarrier_mask", "window_starts", "times_s"}
     missing = required.difference(data.files)
@@ -95,7 +96,7 @@ def load_window(path: str | Path, window_index: int = 0) -> dict[str, Tensor]:
     if isinstance(window_index, bool) or not isinstance(window_index, (int, np.integer)):
         raise TypeError("window_index must be an integer")
     archive = np.load(path, allow_pickle=False)
-    if not isinstance(archive, np.lib.npyio.NpzFile):
+    if not isinstance(archive, NpzFile):
         raise ValueError("expected an NPZ archive")
     with archive as data:
         _, starts, amplitude, nodes, carriers = _csi_arrays(data)
@@ -156,7 +157,7 @@ class PairedMotionNet(nn.Module):
 def synthetic_smoke() -> dict[str, object]:
     """Check all heads and the backward path on CPU, without an optimizer or data files."""
     with torch.random.fork_rng(devices=[]):
-        torch.random.default_generator.manual_seed(17)
+        torch.default_generator.manual_seed(17)
         model = PairedMotionNet()
         amplitude = torch.rand(2, WINDOW, NODES, CARRIERS)
         nodes = torch.ones(2, WINDOW, NODES, dtype=torch.bool)
